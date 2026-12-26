@@ -1,15 +1,5 @@
-const weeklyStorageKeyPrefix = "shoppingChecklistWeeklyItems";
-const legacyStorageKey = "shoppingChecklistItems";
-const catalogTableName = "items";
+const store = globalThis.ShoppingStore;
 
-const authSection = document.querySelector("#authSection");
-const authForm = document.querySelector("#authForm");
-const authEmailInput = document.querySelector("#authEmail");
-const authPasswordInput = document.querySelector("#authPassword");
-const loginButton = document.querySelector("#loginButton");
-const signUpButton = document.querySelector("#signUpButton");
-const logoutButton = document.querySelector("#logoutButton");
-const authStatus = document.querySelector("#authStatus");
 const appShell = document.querySelector("#appShell");
 const addSection = document.querySelector(".add-section");
 const form = document.querySelector("#itemForm");
@@ -38,26 +28,19 @@ const stopScanButton = document.querySelector("#stopScan");
 const scannerArea = document.querySelector("#scanner");
 const scannerStatus = document.querySelector("#scannerStatus");
 
-const supabaseConfig = globalThis.SHOPPING_LIST_SUPABASE || {};
-const isSupabaseConfigured =
-  supabaseConfig.url &&
-  supabaseConfig.anonKey &&
-  !supabaseConfig.url.includes("YOUR_PROJECT_REF") &&
-  !supabaseConfig.anonKey.includes("YOUR_SUPABASE_ANON_KEY");
-const supabaseClient =
-  globalThis.supabase && isSupabaseConfigured
-    ? globalThis.supabase.createClient(supabaseConfig.url, supabaseConfig.anonKey, {
-        auth: {
-          persistSession: true,
-          autoRefreshToken: true,
-          detectSessionInUrl: true,
-        },
-      })
-    : null;
-
-function getAuthRedirectUrl() {
-  return `${window.location.origin}${window.location.pathname}`;
-}
+const storageWarning = document.querySelector("#storageWarning");
+const sendListButton = document.querySelector("#sendList");
+const receiveListButton = document.querySelector("#receiveList");
+const receiveFileInput = document.querySelector("#receiveFile");
+const receivePreview = document.querySelector("#receivePreview");
+const receiveSummary = document.querySelector("#receiveSummary");
+const weeklyChoice = document.querySelector("#weeklyChoice");
+const keepMineChoice = document.querySelector("#keepMine");
+const useTheirsChoice = document.querySelector("#useTheirs");
+const applyReceiveButton = document.querySelector("#applyReceive");
+const cancelReceiveButton = document.querySelector("#cancelReceive");
+const shareStatus = document.querySelector("#shareStatus");
+const lastSent = document.querySelector("#lastSent");
 
 let weeklyItems = [];
 let editingItemId = null;
@@ -65,62 +48,51 @@ let recentlyScannedItemId = null;
 let html5QrCode = null;
 let isScanning = false;
 let isHandlingScan = false;
-let currentSession = null;
+let deletedItems = new Map();
+let lastSentAt = 0;
+let receivedList = null;
 let isEditMode = false;
 let renderedCategoryKey = "";
 let couponFilterItemIds = null;
 let couponSubtotal = 0;
 
-function loadWeeklyItems() {
-  const savedItems = localStorage.getItem(getWeeklyStorageKey()) || (!currentSession ? localStorage.getItem(legacyStorageKey) : null);
-
-  if (!savedItems) {
-    return [];
-  }
-
-  try {
-    const parsedItems = JSON.parse(savedItems);
-    return Array.isArray(parsedItems) ? parsedItems.map(normalizeWeeklyItem).filter((item) => item.barcode) : [];
-  } catch {
-    return [];
-  }
+function getState() {
+  return { items: weeklyItems, deleted: deletedItems, lastSentAt };
 }
 
-function normalizeWeeklyItem(item) {
-  const normalPrice = Number.isFinite(item.normalPrice)
-    ? item.normalPrice
-    : Number.isFinite(item.price)
-      ? item.price
-      : 0;
-  const discountPrice = Number.isFinite(item.discountPrice) ? item.discountPrice : null;
-  const quantity = Number.isFinite(item.quantity) && item.quantity > 0 ? item.quantity : 1;
+function applyState(state) {
+  const existingIds = new Map(weeklyItems.map((item) => [item.barcode, item.id]));
+  weeklyItems = state.items.map((item) => ({ ...item, id: existingIds.get(item.barcode) || createItemId() }));
+  deletedItems = state.deleted;
+  lastSentAt = state.lastSentAt;
+}
 
-  return {
-    id: item.id || createItemId(),
-    barcode: item.barcode || "",
-    name: item.name || item.barcode || "",
-    category: normalizeCategory(item.category),
-    normalPrice,
-    discountPrice,
-    quantity: Math.min(quantity, 10),
-    selected: Boolean(item.selected),
-    updatedAt: item.updatedAt || item.updated_at || "",
-  };
+function showStorageWarning(message) {
+  storageWarning.textContent = message;
+  storageWarning.hidden = !message;
+}
+
+function loadSavedList() {
+  try {
+    const { state, unreadable } = store.loadState(localStorage);
+    applyState(state);
+    showStorageWarning(
+      unreadable ? "The saved list on this phone could not be read. Use Receive list with your latest file to restore it." : ""
+    );
+  } catch {
+    showStorageWarning("This phone is not letting the app save data. Changes will be lost when you close it.");
+  }
 }
 
 function saveWeeklyItems() {
-  const localWeeklyState = weeklyItems.map((item) => ({
-    barcode: item.barcode,
-    selected: item.selected,
-    quantity: item.quantity,
-    discountPrice: item.discountPrice,
-  }));
-
-  localStorage.setItem(getWeeklyStorageKey(), JSON.stringify(localWeeklyState));
-}
-
-function getWeeklyStorageKey() {
-  return currentSession?.user?.id ? `${weeklyStorageKeyPrefix}:${currentSession.user.id}` : weeklyStorageKeyPrefix;
+  try {
+    store.saveState(localStorage, getState());
+    showStorageWarning("");
+    return true;
+  } catch {
+    showStorageWarning("Could not save on this phone. Use Send list now to keep your changes.");
+    return false;
+  }
 }
 
 function createItemId() {
@@ -323,149 +295,8 @@ function renderCategoryFilter() {
   }
 }
 
-function isMissingCategoryColumnError(error) {
-  return Boolean(error?.message && error.message.toLowerCase().includes("category"));
-}
-
 function setStatus(message) {
   scannerStatus.textContent = message;
-}
-
-function setAuthStatus(message) {
-  authStatus.textContent = message;
-}
-
-function setAuthLoading(isLoading) {
-  loginButton.disabled = isLoading;
-  signUpButton.disabled = isLoading;
-  logoutButton.disabled = isLoading;
-}
-
-function showLoggedInState(session) {
-  currentSession = session;
-  weeklyItems = loadWeeklyItems();
-  renderItems();
-  authSection.hidden = true;
-  appShell.hidden = false;
-  setAuthStatus("");
-}
-
-function showLoggedOutState(message = "") {
-  currentSession = null;
-  weeklyItems = [];
-  renderItems();
-  appShell.hidden = true;
-  authSection.hidden = false;
-  setAuthStatus(message);
-  stopScanner();
-}
-
-async function loadSession() {
-  if (!supabaseClient) {
-    showLoggedOutState("Add your Supabase URL and anon key in supabase-config.js before logging in.");
-    return;
-  }
-
-  setAuthStatus("Checking session...");
-
-  const { data, error } = await supabaseClient.auth.getSession();
-
-  if (error) {
-    showLoggedOutState(error.message || "Could not check your session.");
-    return;
-  }
-
-  if (data.session) {
-    showLoggedInState(data.session);
-    await refreshWeeklyItemsFromSupabase();
-  } else {
-    showLoggedOutState();
-  }
-}
-
-async function loginWithPassword() {
-  if (!supabaseClient) {
-    showLoggedOutState("Supabase is not configured yet.");
-    return;
-  }
-
-  const email = authEmailInput.value.trim();
-  const password = authPasswordInput.value;
-
-  if (!email || !password) {
-    setAuthStatus("Enter your email and password.");
-    return;
-  }
-
-  setAuthLoading(true);
-  setAuthStatus("Logging in...");
-
-  const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
-
-  setAuthLoading(false);
-
-  if (error) {
-    setAuthStatus(error.message || "Login failed.");
-    return;
-  }
-
-  showLoggedInState(data.session);
-  await refreshWeeklyItemsFromSupabase();
-}
-
-async function signUpWithPassword() {
-  if (!supabaseClient) {
-    showLoggedOutState("Supabase is not configured yet.");
-    return;
-  }
-
-  const email = authEmailInput.value.trim();
-  const password = authPasswordInput.value;
-
-  if (!email || !password) {
-    setAuthStatus("Enter your email and password.");
-    return;
-  }
-
-  setAuthLoading(true);
-  setAuthStatus("Creating account...");
-
-  const { data, error } = await supabaseClient.auth.signUp({
-    email,
-    password,
-    options: {
-      emailRedirectTo: getAuthRedirectUrl(),
-    },
-  });
-
-  setAuthLoading(false);
-
-  if (error) {
-    setAuthStatus(error.message || "Sign up failed.");
-    return;
-  }
-
-  if (data.session) {
-    showLoggedInState(data.session);
-    await refreshWeeklyItemsFromSupabase();
-    return;
-  }
-
-  setAuthStatus("Account created. Check your email to confirm, then log in.");
-}
-
-async function logout() {
-  if (!supabaseClient) {
-    showLoggedOutState();
-    return;
-  }
-
-  setAuthLoading(true);
-  await supabaseClient.auth.signOut();
-  setAuthLoading(false);
-  resetForm();
-  hideItemForm();
-  showLoggedOutState("Logged out.");
 }
 
 function resetForm() {
@@ -506,197 +337,6 @@ function startEditing(item) {
   renderItems();
 }
 
-function catalogRowToWeeklyItem(row, existingItem = null) {
-  return {
-    id: existingItem?.id || createItemId(),
-    catalogId: row.id || existingItem?.catalogId || null,
-    barcode: row.barcode,
-    name: row.name,
-    category: normalizeCategory(row.category ?? existingItem?.category),
-    normalPrice: Number(row.latest_price) || 0,
-    discountPrice: existingItem?.discountPrice ?? null,
-    quantity: existingItem?.quantity || 1,
-    selected: existingItem?.selected ?? false,
-    updatedAt: row.updated_at || "",
-  };
-}
-
-async function findCatalogItemByBarcode(barcode) {
-  if (!supabaseClient) {
-    throw new Error("Supabase is not configured. Add your URL and anon key in supabase-config.js.");
-  }
-
-  if (!currentSession) {
-    throw new Error("Log in before searching items.");
-  }
-
-  const { data, error } = await supabaseClient
-    .from(catalogTableName)
-    .select("id,user_id,barcode,name,category,latest_price,updated_at")
-    .eq("barcode", barcode)
-    .eq("user_id", currentSession.user.id)
-    .maybeSingle();
-
-  if (isMissingCategoryColumnError(error)) {
-    const fallback = await supabaseClient
-      .from(catalogTableName)
-      .select("id,user_id,barcode,name,latest_price,updated_at")
-      .eq("barcode", barcode)
-      .eq("user_id", currentSession.user.id)
-      .maybeSingle();
-
-    if (fallback.error) {
-      throw fallback.error;
-    }
-
-    return fallback.data;
-  }
-
-  if (error) {
-    throw error;
-  }
-
-  return data;
-}
-
-async function refreshWeeklyItemsFromSupabase() {
-  if (!supabaseClient || !currentSession) {
-    return;
-  }
-
-  setStatus("Loading items from Supabase...");
-
-  const { data, error } = await supabaseClient
-    .from(catalogTableName)
-    .select("id,user_id,barcode,name,category,latest_price,updated_at")
-    .eq("user_id", currentSession.user.id)
-    .order("name", { ascending: true });
-
-  if (isMissingCategoryColumnError(error)) {
-    const fallback = await supabaseClient
-      .from(catalogTableName)
-      .select("id,user_id,barcode,name,latest_price,updated_at")
-      .eq("user_id", currentSession.user.id)
-      .order("name", { ascending: true });
-
-    if (fallback.error) {
-      setStatus(fallback.error.message || "Could not load Supabase items.");
-      return;
-    }
-
-    const weeklyState = new Map(weeklyItems.map((item) => [item.barcode, item]));
-    weeklyItems = (fallback.data || []).map((catalogItem) =>
-      catalogRowToWeeklyItem(catalogItem, weeklyState.get(catalogItem.barcode))
-    );
-
-    renderItems();
-    setStatus("Items loaded from Supabase. Add the category column to enable categories.");
-    return;
-  }
-
-  if (error) {
-    setStatus(error.message || "Could not load Supabase items.");
-    return;
-  }
-
-  const weeklyState = new Map(weeklyItems.map((item) => [item.barcode, item]));
-
-  weeklyItems = (data || []).map((catalogItem) => catalogRowToWeeklyItem(catalogItem, weeklyState.get(catalogItem.barcode)));
-
-  renderItems();
-  setStatus("Items loaded from Supabase.");
-}
-
-async function saveCatalogItem({ catalogId, barcode, name, category, normalPrice }) {
-  if (!supabaseClient) {
-    throw new Error("Supabase is not configured. Add your URL and anon key in supabase-config.js.");
-  }
-
-  if (!currentSession) {
-    throw new Error("Log in before saving items.");
-  }
-
-  const { data: existingItem, error: findError } = catalogId
-    ? { data: { id: catalogId }, error: null }
-    : await supabaseClient
-        .from(catalogTableName)
-        .select("id")
-        .eq("barcode", barcode)
-        .eq("user_id", currentSession.user.id)
-        .maybeSingle();
-
-  if (findError) {
-    throw findError;
-  }
-
-  const savedItem = {
-    barcode,
-    name,
-    category,
-    latest_price: normalPrice,
-    updated_at: new Date().toISOString(),
-  };
-
-  const query = existingItem
-    ? supabaseClient.from(catalogTableName).update(savedItem).eq("id", existingItem.id)
-    : supabaseClient.from(catalogTableName).insert({ ...savedItem, user_id: currentSession.user.id });
-
-  const { data, error } = await query
-    .select("id,user_id,barcode,name,category,latest_price,updated_at")
-    .single();
-
-  if (isMissingCategoryColumnError(error)) {
-    const fallbackItem = {
-      barcode,
-      name,
-      latest_price: normalPrice,
-      updated_at: new Date().toISOString(),
-    };
-    const fallbackQuery = existingItem
-      ? supabaseClient.from(catalogTableName).update(fallbackItem).eq("id", existingItem.id)
-      : supabaseClient.from(catalogTableName).insert({ ...fallbackItem, user_id: currentSession.user.id });
-    const fallback = await fallbackQuery
-      .select("id,user_id,barcode,name,latest_price,updated_at")
-      .single();
-
-    if (fallback.error) {
-      throw fallback.error;
-    }
-
-    return fallback.data;
-  }
-
-  if (error) {
-    throw error;
-  }
-
-  return data;
-}
-
-async function deleteCatalogItem(item) {
-  if (!supabaseClient) {
-    throw new Error("Supabase is not configured. Add your URL and anon key in supabase-config.js.");
-  }
-
-  if (!currentSession) {
-    throw new Error("Log in before removing items.");
-  }
-
-  let query = supabaseClient.from(catalogTableName).delete().eq("user_id", currentSession.user.id);
-
-  if (item.catalogId) {
-    query = query.eq("id", item.catalogId);
-  } else {
-    query = query.eq("barcode", item.barcode);
-  }
-
-  const { error } = await query;
-
-  if (error) {
-    throw error;
-  }
-}
-
 function addOrUpdateWeeklyItem(item) {
   const index = weeklyItems.findIndex((savedItem) => savedItem.id === item.id || savedItem.barcode === item.barcode);
 
@@ -712,6 +352,7 @@ function addOrUpdateWeeklyItem(item) {
     recentlyScannedItemId = item.id;
   }
 
+  store.sortItems(weeklyItems);
   saveWeeklyItems();
   renderItems();
 }
@@ -724,37 +365,35 @@ function selectWeeklyItem(item) {
   scrollToItem(item.id);
 }
 
-async function removeWeeklyItem(item) {
+function markDeleted(barcode) {
+  deletedItems.set(barcode, store.nextChangeTime(getState(), barcode));
+}
+
+function removeWeeklyItem(item) {
   const shouldRemove = window.confirm(`Remove ${item.name}?`);
 
   if (!shouldRemove) {
     return;
   }
 
-  setStatus(`Removing ${item.name}...`);
+  markDeleted(item.barcode);
+  weeklyItems = weeklyItems.filter((savedItem) => savedItem.id !== item.id);
 
-  try {
-    await deleteCatalogItem(item);
-    weeklyItems = weeklyItems.filter((savedItem) => savedItem.id !== item.id);
-
-    if (editingItemId === item.id) {
-      resetForm();
-      hideItemForm();
-    }
-
-    saveWeeklyItems();
-    renderItems();
-    setStatus(`${item.name} removed.`);
-  } catch (error) {
-    setStatus(error.message || "Could not remove item from Supabase.");
+  if (editingItemId === item.id) {
+    resetForm();
+    hideItemForm();
   }
+
+  saveWeeklyItems();
+  renderItems();
+  setStatus(`${item.name} removed.`);
 }
 
-async function handleBarcodeValue(barcode, source) {
+function handleBarcodeValue(barcode, source) {
   const normalizedBarcode = normalizeBarcode(barcode);
 
   if (!normalizedBarcode) {
-    return null;
+    return;
   }
 
   itemBarcodeInput.value = normalizedBarcode;
@@ -762,49 +401,28 @@ async function handleBarcodeValue(barcode, source) {
   const currentEditingItem = editingItemId ? weeklyItems.find((item) => item.id === editingItemId) : null;
   if (currentEditingItem) {
     setStatus(`${source} updated barcode for ${currentEditingItem.name}. Save item to keep this change.`);
-    return currentEditingItem;
+    return;
   }
 
-  setStatus(`${source} found ${normalizedBarcode}. Searching Supabase...`);
+  const existingItem = findWeeklyItemByBarcode(normalizedBarcode);
 
-  try {
-    const catalogItem = await findCatalogItemByBarcode(normalizedBarcode);
-
-    if (!catalogItem) {
-      showItemForm();
-      editingItemId = null;
-      itemNameInput.value = "";
-      itemCategoryInput.value = "";
-      itemPriceInput.value = "";
-      itemQuantityInput.value = "1";
-      submitButton.textContent = "Add item";
-      setStatus(`${source} found ${normalizedBarcode}. This barcode is not in Supabase yet.`);
-      itemNameInput.focus();
-      return null;
-    }
-
-    const existingWeeklyItem = findWeeklyItemByBarcode(normalizedBarcode);
-    if (existingWeeklyItem && !isEditMode) {
-      selectWeeklyItem(existingWeeklyItem);
-      setStatus(`${source} matched ${existingWeeklyItem.name}. Item selected.`);
-      return existingWeeklyItem;
-    }
-
-    const weeklyItem = {
-      ...catalogRowToWeeklyItem(catalogItem, existingWeeklyItem),
-      selected: true,
-    };
-    addOrUpdateWeeklyItem(weeklyItem);
-    if (isEditMode) {
-      startEditing(weeklyItem);
-    }
-    setStatus(`${source} matched ${catalogItem.name}. Item selected.`);
-    scrollToItem(weeklyItem.id);
-    return weeklyItem;
-  } catch (error) {
-    setStatus(error.message || "Could not search Supabase. Check your connection and settings.");
-    return null;
+  if (!existingItem) {
+    showItemForm();
+    itemNameInput.value = "";
+    itemCategoryInput.value = "";
+    itemPriceInput.value = "";
+    itemQuantityInput.value = "1";
+    submitButton.textContent = "Add item";
+    setStatus(`${source} found ${normalizedBarcode}. This barcode is not in your list yet.`);
+    itemNameInput.focus();
+    return;
   }
+
+  selectWeeklyItem(existingItem);
+  if (isEditMode) {
+    startEditing(existingItem);
+  }
+  setStatus(`${source} matched ${existingItem.name}. Item selected.`);
 }
 
 function scrollToItem(itemId) {
@@ -1028,7 +646,7 @@ function renderItems() {
   clearSelectedButton.disabled = !weeklyItems.some((item) => item.selected);
 }
 
-form.addEventListener("submit", async (event) => {
+form.addEventListener("submit", (event) => {
   event.preventDefault();
 
   const currentEditingItem = editingItemId ? weeklyItems.find((item) => item.id === editingItemId) : null;
@@ -1050,36 +668,36 @@ form.addEventListener("submit", async (event) => {
     return;
   }
 
-  submitButton.disabled = true;
-  itemBarcodeInput.value = barcode;
-  setStatus("Saving latest price to Supabase...");
+  const barcodeOwner = findWeeklyItemByBarcode(barcode);
 
-  try {
-    const existingItem = editingItemId
-      ? currentEditingItem
-      : findWeeklyItemByBarcode(barcode);
-    const catalogItem = await saveCatalogItem({
-      catalogId: existingItem?.catalogId,
-      barcode,
-      name,
-      category,
-      normalPrice,
-    });
-    const weeklyItem = {
-      ...catalogRowToWeeklyItem(catalogItem, existingItem),
-      discountPrice: null,
-      quantity,
-      selected: existingItem?.selected ?? false,
-    };
-
-    addOrUpdateWeeklyItem(weeklyItem);
-    resetForm();
-    hideItemForm();
-  } catch (error) {
-    setStatus(error.message || "Could not save to Supabase.");
-  } finally {
-    submitButton.disabled = false;
+  if (currentEditingItem && barcodeOwner && barcodeOwner.id !== currentEditingItem.id) {
+    setStatus(`Barcode ${barcode} already belongs to ${barcodeOwner.name}.`);
+    return;
   }
+
+  const existingItem = currentEditingItem || barcodeOwner;
+  const updatedAt = store.nextChangeTime(getState(), barcode);
+
+  if (existingItem && existingItem.barcode !== barcode) {
+    markDeleted(existingItem.barcode);
+  }
+
+  deletedItems.delete(barcode);
+  addOrUpdateWeeklyItem({
+    id: existingItem?.id || createItemId(),
+    barcode,
+    name,
+    category,
+    normalPrice,
+    discountPrice: null,
+    quantity,
+    selected: existingItem?.selected ?? false,
+    updatedAt,
+  });
+  resetForm();
+  hideItemForm();
+  renderItems();
+  setStatus(`${name} saved.`);
 });
 
 function getBarcodeFormats() {
@@ -1144,7 +762,7 @@ async function handleScanSuccess(decodedText) {
   }
 
   isHandlingScan = true;
-  await handleBarcodeValue(decodedText, "Scan");
+  handleBarcodeValue(decodedText, "Scan");
   await stopScanner();
 }
 
@@ -1206,12 +824,6 @@ itemBarcodeInput.addEventListener("change", () => {
   handleBarcodeValue(itemBarcodeInput.value, "Barcode");
 });
 
-authForm.addEventListener("submit", (event) => {
-  event.preventDefault();
-  loginWithPassword();
-});
-signUpButton.addEventListener("click", signUpWithPassword);
-logoutButton.addEventListener("click", logout);
 startScanButton.addEventListener("click", startScanner);
 stopScanButton.addEventListener("click", stopScanner);
 couponButton.addEventListener("click", applyCouponFilter);
@@ -1240,37 +852,144 @@ categoryFilter.addEventListener("change", () => {
   renderItems();
 });
 
-if (supabaseClient) {
-  supabaseClient.auth.onAuthStateChange((event, session) => {
-    if (event === "SIGNED_OUT") {
-      showLoggedOutState();
-      return;
-    }
-
-    if (session) {
-      if (!currentSession) {
-        showLoggedInState(session);
-        refreshWeeklyItemsFromSupabase();
-      } else {
-        currentSession = session;
-      }
-    }
-  });
-} else {
-  setStatus("Add your Supabase URL and anon key in supabase-config.js before syncing items.");
+function formatCount(count, word) {
+  return `${count} ${word}${count === 1 ? "" : "s"}`;
 }
 
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && currentSession) {
-    refreshWeeklyItemsFromSupabase();
+function showLastSent() {
+  lastSent.textContent = lastSentAt
+    ? `Last sent: ${new Intl.DateTimeFormat("en-IE", { dateStyle: "medium" }).format(lastSentAt)}`
+    : "Not sent yet. The file you send is also your backup.";
+}
+
+function downloadFile(file) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(file);
+  link.download = file.name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+}
+
+async function sendList() {
+  const now = new Date();
+  const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()]
+    .map((part) => String(part).padStart(2, "0"))
+    .join("-");
+  const contents = store.buildFile(getState(), now.getTime());
+  // Some browsers refuse to share .json files, so offer the same contents as .txt too.
+  const files = [
+    new File([contents], `shopping-list-${date}.json`, { type: "application/json" }),
+    new File([contents], `shopping-list-${date}.txt`, { type: "text/plain" }),
+  ];
+  const shareableFile = files.find((file) => navigator.canShare?.({ files: [file] }));
+
+  try {
+    if (!shareableFile) {
+      throw new Error("Sharing is not available.");
+    }
+    await navigator.share({ files: [shareableFile] });
+    shareStatus.textContent = "List sent.";
+  } catch (error) {
+    if (error.name === "AbortError") {
+      shareStatus.textContent = "Sending cancelled.";
+      return;
+    }
+    downloadFile(files[0]);
+    shareStatus.textContent = "List file downloaded.";
+  }
+
+  lastSentAt = now.getTime();
+  saveWeeklyItems();
+  showLastSent();
+}
+
+function closeReceivePreview() {
+  receivedList = null;
+  receivePreview.hidden = true;
+}
+
+async function previewReceivedFile(file) {
+  closeReceivePreview();
+
+  try {
+    if (file.size > 5 * 1024 * 1024) {
+      throw new Error("This file is too large to be a shopping list.");
+    }
+
+    const incoming = store.readFile(await file.text());
+    const { summary } = store.mergeStates(getState(), incoming);
+
+    receivedList = incoming;
+    receiveSummary.textContent = `${summary.added} new, ${summary.updated} updated, ${summary.removed} removed.`;
+    weeklyChoice.hidden = !incoming.hasWeeklyList;
+    // An empty phone has no ticks to keep, so restoring a backup should bring them back.
+    useTheirsChoice.checked = weeklyItems.length === 0;
+    keepMineChoice.checked = !useTheirsChoice.checked;
+    receivePreview.hidden = false;
+    shareStatus.textContent = "";
+  } catch (error) {
+    shareStatus.textContent = `${error.message || "Could not read this file."} Nothing was changed.`;
+  }
+}
+
+function applyReceivedList() {
+  if (!receivedList) {
+    return;
+  }
+
+  const { state, summary } = store.mergeStates(getState(), receivedList, {
+    useTheirWeeklyList: useTheirsChoice.checked,
+  });
+
+  try {
+    store.saveState(localStorage, state);
+  } catch {
+    shareStatus.textContent = "Could not save on this phone. Nothing was changed.";
+    return;
+  }
+
+  applyState(state);
+  showStorageWarning("");
+  couponFilterItemIds = null;
+  couponSubtotal = 0;
+  resetForm();
+  hideItemForm();
+  closeReceivePreview();
+  renderItems();
+  shareStatus.textContent = `List updated: ${summary.added} new, ${summary.updated} updated, ${summary.removed} removed. ${formatCount(weeklyItems.length, "item")} in total.`;
+}
+
+sendListButton.addEventListener("click", sendList);
+receiveListButton.addEventListener("click", () => receiveFileInput.click());
+receiveFileInput.addEventListener("change", async () => {
+  const [file] = receiveFileInput.files;
+
+  if (file) {
+    await previewReceivedFile(file);
+  }
+
+  // Let the same file be chosen again.
+  receiveFileInput.value = "";
+});
+applyReceiveButton.addEventListener("click", applyReceivedList);
+cancelReceiveButton.addEventListener("click", () => {
+  closeReceivePreview();
+  shareStatus.textContent = "Nothing was changed.";
+});
+
+// Another open copy of the app saved a change.
+window.addEventListener("storage", (event) => {
+  if (event.key === store.storageKey) {
+    loadSavedList();
+    renderItems();
+    showLastSent();
   }
 });
 
-window.addEventListener("pageshow", () => {
-  if (currentSession) {
-    refreshWeeklyItemsFromSupabase();
-  }
-});
-
+loadSavedList();
 renderItems();
-loadSession();
+showLastSent();
+navigator.storage?.persist?.().catch(() => {});
+navigator.serviceWorker?.register("sw.js").catch(() => {});

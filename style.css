@@ -37,48 +37,14 @@ select {
   width: min(100%, 720px);
   min-height: 100vh;
   margin: 0 auto;
-  padding: 24px 16px 40px;
+  padding: calc(24px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right))
+    calc(40px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));
 }
 
-.auth-shell {
-  display: grid;
-  align-items: center;
-  width: min(100%, 480px);
-  min-height: 100vh;
-  margin: 0 auto;
-  padding: 24px 16px;
-}
-
-.auth-panel {
-  padding: 18px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--panel);
-  box-shadow: var(--shadow);
-}
-
-.auth-form {
-  display: grid;
-  gap: 10px;
-  margin-top: 18px;
-}
-
-.auth-actions,
 .header-actions {
   display: flex;
   align-items: center;
   gap: 10px;
-}
-
-.auth-actions button {
-  flex: 1;
-}
-
-.auth-status {
-  min-height: 22px;
-  margin: 12px 0 0;
-  color: var(--muted);
-  font-size: 0.92rem;
 }
 
 .app-header {
@@ -156,6 +122,7 @@ h1 {
 
 .scanner-section,
 .add-section,
+.share-section,
 .list-section {
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -268,8 +235,81 @@ button:disabled {
   opacity: 0.55;
 }
 
-.list-section {
+.list-section,
+.share-section {
   padding: 14px;
+}
+
+.share-section {
+  margin-top: 18px;
+}
+
+.share-status {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+
+.share-status:empty {
+  display: none;
+}
+
+.receive-preview {
+  display: grid;
+  gap: 12px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+
+.receive-summary {
+  margin: 0;
+  font-weight: 700;
+}
+
+.weekly-choice {
+  display: grid;
+  gap: 4px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+
+.weekly-choice legend {
+  padding: 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.weekly-choice label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  color: var(--ink);
+}
+
+.weekly-choice input {
+  width: 22px;
+  min-height: 22px;
+  accent-color: var(--accent);
+}
+
+.receive-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.receive-actions button {
+  min-height: 44px;
+}
+
+.storage-warning {
+  padding: 12px;
+  border: 1px solid #efd0d0;
+  border-radius: 8px;
+  background: #fff5f5;
+  color: var(--danger);
+  font-weight: 700;
 }
 
 .app-footer {
