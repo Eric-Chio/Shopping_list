@@ -1,100 +1,46 @@
-# Shopping Checklist Tool
+# Shopping Checklist
 
-Static GitHub Pages checklist app with a Supabase item catalog.
+A free shopping list app for iPhone. It runs from GitHub Pages, opens from a Home Screen icon, works without internet, and keeps all data on the phone. There is no database, login or running cost.
 
-## Data split
+## Install on an iPhone
 
-- Supabase stores long-term item data: `id`, `user_id`, `barcode`, `name`, `category`, `latest_price`, and `updated_at`.
-- `localStorage` stores weekly shopping state only: barcode key, selected status, quantity, and temporary discount price.
-- The frontend uses the Supabase anon key only. Never put a `service_role` key in this app.
-- Supabase Auth email/password login gates the checklist UI.
+1. In Safari, open the app's GitHub Pages address (shown in the repository under **Settings → Pages**).
+2. Tap **Share → Add to Home Screen**.
+3. Always open the app from the new icon. Safari and the icon can keep separate lists.
 
-## Supabase setup
+## Move the old Supabase items over (once)
 
-Create this table in the Supabase SQL editor:
+1. In the Supabase dashboard, resume the project if it is paused.
+2. Open **Table Editor → items** and export the table as CSV. Save it where the iPhone can open it, such as iCloud Drive. Do not open and save it in a spreadsheet app first: that can damage the barcodes.
+3. In the app, tap **Receive list** and choose the CSV file.
+4. Check the items before you delete the Supabase project.
 
-```sql
-create table public.items (
-  id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references auth.users(id) on delete cascade,
-  barcode text not null,
-  name text not null,
-  category text not null default '',
-  latest_price numeric(10, 2) not null check (latest_price >= 0),
-  updated_at timestamptz not null default now(),
-  unique (user_id, barcode)
-);
+If more than one account had items, the CSV holds all of them, and they are combined into one list.
 
-alter table public.items enable row level security;
-```
+## Share between two iPhones
 
-If your `items` table already exists, add the category column:
+1. On the first phone, tap **Send list** and choose AirDrop, Messages or another app.
+2. On the second phone, save the file to **Files**.
+3. In the app, tap **Receive list**, choose the file, check the summary, and tap **Update my list**.
 
-```sql
-alter table public.items
-add column if not exists category text not null default '';
-```
+To make both phones the same, send the list back the other way afterwards.
 
-For the login-gated checklist, use authenticated policies:
+- Items are matched by barcode. If both phones changed an item, the newest change wins.
+- Items that exist only on your phone stay. Items removed on the other phone are removed on yours, unless you changed them later.
+- Ticks, quantities and discount prices stay as they are on your phone unless you choose to use the ones in the file.
 
-```sql
-create policy "Authenticated users can read item catalog"
-on public.items
-for select
-to authenticated
-using (user_id = auth.uid());
+## Backup
 
-create policy "Authenticated users can add item catalog rows"
-on public.items
-for insert
-to authenticated
-with check (
-  user_id = auth.uid()
-  and barcode <> ''
-  and name <> ''
-  and latest_price >= 0
-);
+The list exists only on the phone. Deleting the Home Screen icon can delete it. Use **Send list → Save to Files** now and then, and **Receive list** to restore it.
 
-create policy "Authenticated users can update item catalog rows"
-on public.items
-for update
-to authenticated
-using (user_id = auth.uid())
-with check (
-  user_id = auth.uid()
-  and barcode <> ''
-  and name <> ''
-  and latest_price >= 0
-);
-```
+## Files
 
-Optional helper to keep `updated_at` current from database-side changes:
+| File | Purpose |
+| --- | --- |
+| `index.html`, `style.css`, `app.js` | The page |
+| `store.js` | Saving, reading files, and merging lists |
+| `sw.js` | Keeps the app available without internet |
+| `manifest.webmanifest`, `icons/` | Home Screen name and icon |
+| `vendor/` | Barcode scanner library (html5-qrcode 2.3.9, Apache 2.0) |
 
-```sql
-create or replace function public.set_updated_at()
-returns trigger
-language plpgsql
-as $$
-begin
-  new.updated_at = now();
-  return new;
-end;
-$$;
-
-create trigger set_items_updated_at
-before update on public.items
-for each row
-execute function public.set_updated_at();
-```
-
-Then update `supabase-config.js` with your Supabase project URL and anon key.
-
-Keep email/password signups enabled in Supabase Auth if you want the app's Sign Up button to create accounts. If you want invite-only access, create users in Supabase and disable public signups.
-
-For GitHub Pages email confirmations, add your deployed app URL to Supabase Auth redirect URLs, for example:
-
-```text
-https://eric-chio.github.io/Project_shopping_list/
-```
-
-The app sends its current page URL as `emailRedirectTo` during signup, so confirmation links return to the checklist page instead of the GitHub Pages root.
+**When you change any app file, also raise the version number in `sw.js`** (`v1` → `v2`). Otherwise phones keep using the old copy. The update appears after the app has been closed and opened again, sometimes twice.
